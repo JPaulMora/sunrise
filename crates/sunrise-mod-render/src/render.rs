@@ -9,7 +9,8 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/native_render_fire_generated.rs"));
 }
 pub use generated::{
-    HandDrawnEvent, RenderNeedsEvent, WorldDrawnEvent, WorldViewDrawnEvent, WorldViewsEvent,
+    FrameSubmittedEvent, HandDrawnEvent, RenderNeedsEvent, VulkanDeviceEvent, WorldDrawnEvent,
+    WorldViewDrawnEvent, WorldViewsEvent,
 };
 pub use wgpu;
 
@@ -328,6 +329,29 @@ impl WorldViews<'_> {
     }
 }
 
+/// What a mod needs of the Vulkan device before the renderer opens it, and the device once
+/// it has. Handles are raw Vulkan values (`VkInstance`, `VkPhysicalDevice`, `VkDevice`,
+/// `VkQueue`). `instance` is 0 on the call before the instance exists, and `device` is 0
+/// until the device does. Leave `instance_extensions` empty and the game opens its own device.
+pub struct VulkanDevice {
+    /// Instance extension names to enable, such as the ones OpenXR returns.
+    pub instance_extensions: Vec<String>,
+    /// The raw `VkInstance`, or 0 before it exists.
+    pub instance: u64,
+    /// The raw `VkPhysicalDevice` to open, or 0 to let the game choose.
+    pub physical_device: u64,
+    /// Device extension names to enable on that physical device.
+    pub device_extensions: Vec<String>,
+    /// The raw `VkDevice`, or 0 before it exists.
+    pub device: u64,
+    /// The raw `VkQueue` the device submits on.
+    pub queue: u64,
+    /// The queue's family index.
+    pub queue_family: u32,
+    /// The queue's index in that family.
+    pub queue_index: u32,
+}
+
 /// A world view just drawn ([`world_view_drawn`]): its picture and depth, and what a mod needs
 /// to draw into it or copy it out. Drawn after the frame's world and before [`world_drawn`], so
 /// a mod can show it in the frame's picture there.
@@ -383,6 +407,37 @@ pub fn world_view_drawn(view: &mut WorldViewDrawn<'_>) {
 /// ask.
 pub fn world_views_hooked() -> bool {
     replaced!(world_views)
+}
+
+static SHARED_DEVICE: std::sync::Mutex<Option<wgpu::Device>> = std::sync::Mutex::new(None);
+
+/// The wgpu device, once [`vulkan_device`] has been told it exists.
+pub fn shared_device() -> Option<wgpu::Device> {
+    SHARED_DEVICE.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Asked before the renderer opens its device, again once the Vulkan instance exists
+/// (`instance` set), and again once the device exists (`device`, `queue`, `queue_family`
+/// and `queue_index` set).
+#[inline(never)]
+#[sunrise_mod_api_macros::replaceable]
+pub fn vulkan_device(device: &mut VulkanDevice) {
+    let _ = device;
+}
+
+/// Whether a mixin replaced [`vulkan_device`].
+pub fn vulkan_device_hooked() -> bool {
+    replaced!(vulkan_device)
+}
+
+/// Asked on the render thread after the frame's command buffer has been submitted.
+#[inline(never)]
+#[sunrise_mod_api_macros::replaceable]
+pub fn frame_submitted() {}
+
+/// Whether a mixin replaced [`frame_submitted`].
+pub fn frame_submitted_hooked() -> bool {
+    replaced!(frame_submitted)
 }
 
 pub use sunrise_client_render::render_geometry::{EntitySpan, Vertex};
@@ -464,5 +519,29 @@ pub fn install() {
             })
         },
         world_drawn_hooked,
+        vulkan_device: |v| {
+            if let Some(device) = v.wgpu.clone() {
+                if let Ok(mut shared) = SHARED_DEVICE.lock() {
+                    *shared = Some(device);
+                }
+            }
+            let mut ask = VulkanDevice {
+                instance_extensions: std::mem::take(&mut v.instance_extensions),
+                instance: v.instance,
+                physical_device: v.physical_device,
+                device_extensions: std::mem::take(&mut v.device_extensions),
+                device: v.device,
+                queue: v.queue,
+                queue_family: v.queue_family,
+                queue_index: v.queue_index,
+            };
+            generated::fire_vulkan_device(&mut ask);
+            v.instance_extensions = ask.instance_extensions;
+            v.physical_device = ask.physical_device;
+            v.device_extensions = ask.device_extensions;
+        },
+        vulkan_device_hooked,
+        frame_submitted: || generated::fire_frame_submitted(),
+        frame_submitted_hooked,
     });
 }

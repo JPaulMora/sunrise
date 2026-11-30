@@ -290,6 +290,18 @@ pub(super) async fn open_device(
     api: GraphicsApi,
     layers: u32,
 ) -> Result<Opened> {
+    // A mod that named Vulkan instance extensions (an OpenXR runtime) is opened on that
+    // Vulkan device only. Another backend cannot submit the images the runtime gave out.
+    if crate::render_slots::prepare_vulkan_device() {
+        return open_device_with(
+            window,
+            offscreen,
+            &[wgpu::Backends::VULKAN],
+            layers,
+            false,
+        )
+        .await;
+    }
     let wgpu_backend = std::env::var_os("WGPU_BACKEND").is_some();
     let mut first = None;
     for (order, allow_cpu) in device_search(
@@ -455,7 +467,51 @@ async fn open_backend(
             dx12_compiler,
         ))
     };
-    let instance = open(wgpu::Dx12Compiler::Fxc);
+    let extensions = crate::render_slots::with_pending_vulkan(|ask| {
+        (backends.contains(wgpu::Backends::VULKAN) && !ask.instance_extensions.is_empty())
+            .then(|| ask.instance_extensions.clone())
+    });
+    let instance = if let Some(extensions) = &extensions {
+        let descriptor = instance_descriptor(
+            backends,
+            Some(window),
+            allow_nonconformant,
+            wgpu::Dx12Compiler::Fxc,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let created = sunrise_hdr::vulkan_instance(
+            window.as_ref(),
+            descriptor.flags,
+            descriptor.backend_options.clone(),
+            extensions,
+        );
+        #[cfg(target_os = "macos")]
+        let created = None::<wgpu::Instance>;
+        match created {
+            Some(instance) => instance,
+            None => {
+                return Err(NoDevice::Failed(format!(
+                    "{name}: the Vulkan instance could not enable the extensions a mod requested"
+                )));
+            }
+        }
+    } else {
+        open(wgpu::Dx12Compiler::Fxc)
+    };
+    if extensions.is_some()
+        && let Some(handle) = {
+            #[cfg(not(target_os = "macos"))]
+            {
+                sunrise_hdr::vulkan_instance_handle(&instance)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                None
+            }
+        }
+    {
+        crate::render_slots::continue_vulkan_device(|ask| ask.instance = handle);
+    }
     let (surface, adapter) = match surface_and_adapter(&instance, window, offscreen).await {
         Ok(found) => found,
         Err(NoDevice::Failed(e)) => return Err(NoDevice::Failed(format!("{name} surface: {e}"))),
@@ -480,7 +536,30 @@ async fn open_backend(
         None
     };
     let dxc_found = dxc.is_some();
-    let (instance, surface, adapter) = dxc.unwrap_or((instance, surface, adapter));
+    let (instance, surface, mut adapter) = dxc.unwrap_or((instance, surface, adapter));
+    let named = crate::render_slots::with_pending_vulkan(|ask| ask.physical_device);
+    if named != 0 {
+        let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN).await;
+        let found = adapters.into_iter().find(|other| {
+            #[cfg(not(target_os = "macos"))]
+            {
+                sunrise_hdr::vulkan_physical_device(other) == Some(named)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = other;
+                false
+            }
+        });
+        match found {
+            Some(other) => adapter = other,
+            None => {
+                return Err(NoDevice::Failed(format!(
+                    "{name}: the Vulkan device a mod named is not available"
+                )));
+            }
+        }
+    }
     if adapter.get_info().backend == wgpu::Backend::Dx12 {
         crate::crash::set_detail(
             "DirectX 12 shader compiler",
@@ -494,10 +573,25 @@ async fn open_backend(
     // Adapters that could not present to the window: the next one of this backend
     // that can is tried before the next backend (#13493).
     let mut tried = Vec::new();
+    let named_device = named != 0;
     let mut adapter = adapter;
     loop {
         let why = match open_adapter(name, window, surface.as_ref(), &adapter, layers).await {
             Ok(adapted) => {
+                #[cfg(not(target_os = "macos"))]
+                if extensions.is_some()
+                    && let Some((device, queue, family, index)) =
+                        sunrise_hdr::vulkan_device_handles(&adapted.device)
+                {
+                    let wgpu = adapted.device.clone();
+                    crate::render_slots::continue_vulkan_device(|ask| {
+                        ask.device = device;
+                        ask.queue = queue;
+                        ask.queue_family = family;
+                        ask.queue_index = index;
+                        ask.wgpu = Some(wgpu);
+                    });
+                }
                 return Ok(Opened {
                     instance,
                     surface,
@@ -511,6 +605,11 @@ async fn open_backend(
             Err(AdapterFailure::Failed(e)) => return Err(NoDevice::Failed(e)),
             Err(AdapterFailure::CannotPresent(why)) => why,
         };
+        if named_device {
+            return Err(NoDevice::Failed(format!(
+                "{name}: the Vulkan device a mod named can't present to the window ({why})"
+            )));
+        }
         let info = adapter.get_info();
         tried.push(info.clone());
         let others = instance.enumerate_adapters(wgpu::Backends::all()).await;

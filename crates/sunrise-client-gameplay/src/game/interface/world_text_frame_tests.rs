@@ -209,6 +209,10 @@ fn a_world_view_draws_the_name_tag() {
         hand_drawn: |_| {},
         render_needs: |_| {},
         world_drawn_hooked: || false,
+        vulkan_device: |_| {},
+        vulkan_device_hooked: || false,
+        frame_submitted: || {},
+        frame_submitted_hooked: || false,
     });
     with_client_game(|game| {
         let pack = super::pack_clouds_frame_tests::pack(&TEXT);

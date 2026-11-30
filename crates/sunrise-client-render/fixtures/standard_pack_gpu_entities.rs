@@ -55,6 +55,10 @@ fn install_observer() {
         hand_drawn: |_| {},
         render_needs: observe_needs,
         world_drawn_hooked: || true,
+        vulkan_device: |_| {},
+        vulkan_device_hooked: || false,
+        frame_submitted: || {},
+        frame_submitted_hooked: || false,
     });
 }
 

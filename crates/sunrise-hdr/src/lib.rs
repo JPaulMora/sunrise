@@ -3,18 +3,22 @@
 //! without it a compositor may clip or tone-map everything above 1.0 (80 nits)
 //! of an scRGB swapchain.
 
+#[cfg(not(target_os = "macos"))]
+use ash::vk::Handle;
+
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
 pub mod icc;
 
-/// Opens a Vulkan device with `VK_EXT_hdr_metadata` too, when the GPU offers
-/// it, so [`set_metadata`] can tell the compositor the real peak brightness.
-/// `None` leaves opening to wgpu.
+/// Opens a Vulkan device with `VK_EXT_hdr_metadata` when the GPU offers it, and
+/// with `extra` (names a mod asked for, such as the ones OpenXR requires).
+/// `None` leaves opening to wgpu: no extra names, and no HDR metadata extension.
 #[cfg(not(target_os = "macos"))]
 pub fn open_vulkan_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
+    extra: &[String],
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError>> {
     use wgpu::hal::api::Vulkan;
     let open = {
@@ -24,21 +28,28 @@ pub fn open_vulkan_device(
         // Safety: the adapter's own physical device on its own instance.
         let offered =
             unsafe { instance.enumerate_device_extension_properties(hal.raw_physical_device()) }
-                .ok()?
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::hdr_metadata::NAME));
-        if !offered {
+                .ok()?;
+        let hdr = offered
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::hdr_metadata::NAME));
+        let extras = static_cstrs(extra);
+        if !hdr && extras.is_empty() {
             return None;
         }
-        // Safety: what wgpu's own request_device does, with one more extension.
+        // Safety: what wgpu's own request_device does, with the extra extensions.
         unsafe {
             hal.open_with_callback(
                 desc.required_features,
                 &desc.required_limits,
                 &desc.memory_hints,
                 Some(Box::new(
-                    |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs| {
-                        args.extensions.push(ash::ext::hdr_metadata::NAME);
+                    move |mut args: wgpu::hal::vulkan::CreateDeviceCallbackArgs| {
+                        if hdr {
+                            push_new(&mut args.extensions, ash::ext::hdr_metadata::NAME);
+                        }
+                        for name in extras {
+                            push_new(&mut args.extensions, name);
+                        }
                     },
                 )),
             )
@@ -47,6 +58,95 @@ pub fn open_vulkan_device(
     };
     // Safety: opened from this adapter with exactly `desc`'s features.
     Some(unsafe { adapter.create_device_from_hal(open, desc) })
+}
+
+/// A Vulkan instance with `extra` instance extensions added to the ones wgpu enables.
+/// The window's display handle is passed so the instance can still present to it.
+#[cfg(not(target_os = "macos"))]
+pub fn vulkan_instance(
+    window: &dyn wgpu::rwh::HasDisplayHandle,
+    flags: wgpu::InstanceFlags,
+    backend_options: wgpu::BackendOptions,
+    extra: &[String],
+) -> Option<wgpu::Instance> {
+    use wgpu::hal::api::Vulkan;
+    let display = window.display_handle().ok()?;
+    let extras = static_cstrs(extra);
+    let desc = wgpu::hal::InstanceDescriptor {
+        name: "wgpu",
+        flags,
+        memory_budget_thresholds: Default::default(),
+        backend_options,
+        telemetry: None,
+        display: Some(display),
+    };
+    // Safety: the same instance wgpu opens, plus extensions the caller named.
+    // The callback only adds names and does not remove features.
+    let hal = unsafe {
+        wgpu::hal::vulkan::Instance::init_with_callback(
+            &desc,
+            Some(Box::new(
+                move |mut args: wgpu::hal::vulkan::CreateInstanceCallbackArgs| {
+                    for name in extras {
+                        push_new(&mut args.extensions, name);
+                    }
+                },
+            )),
+        )
+    }
+    .ok()?;
+    // Safety: `hal` was just created and is not used again.
+    Some(unsafe { wgpu::Instance::from_hal::<Vulkan>(hal) })
+}
+
+/// The raw `VkInstance`, when `instance` is Vulkan.
+#[cfg(not(target_os = "macos"))]
+pub fn vulkan_instance_handle(instance: &wgpu::Instance) -> Option<u64> {
+    use wgpu::hal::api::Vulkan;
+    // Safety: the handle is read and not freed.
+    let hal = unsafe { instance.as_hal::<Vulkan>() }?;
+    Some(hal.shared_instance().raw_instance().handle().as_raw())
+}
+
+/// The raw `VkPhysicalDevice` of a Vulkan adapter.
+#[cfg(not(target_os = "macos"))]
+pub fn vulkan_physical_device(adapter: &wgpu::Adapter) -> Option<u64> {
+    use wgpu::hal::api::Vulkan;
+    // Safety: the handle is read and not freed.
+    let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
+    Some(hal.raw_physical_device().as_raw())
+}
+
+/// The raw `VkDevice`, `VkQueue`, queue family and queue index.
+#[cfg(not(target_os = "macos"))]
+pub fn vulkan_device_handles(device: &wgpu::Device) -> Option<(u64, u64, u32, u32)> {
+    use wgpu::hal::api::Vulkan;
+    // Safety: the handles are read and not freed.
+    let hal = unsafe { device.as_hal::<Vulkan>() }?;
+    Some((
+        hal.raw_device().handle().as_raw(),
+        hal.raw_queue().as_raw(),
+        hal.queue_family_index(),
+        hal.queue_index(),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn static_cstrs(names: &[String]) -> Vec<&'static std::ffi::CStr> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let c = std::ffi::CString::new(name.as_str()).ok()?;
+            Some(&*Box::leak(c.into_boxed_c_str()))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn push_new(extensions: &mut Vec<&'static std::ffi::CStr>, name: &'static std::ffi::CStr) {
+    if !extensions.iter().any(|have| *have == name) {
+        extensions.push(name);
+    }
 }
 
 /// wgpu's opt-in to its `EXPERIMENTAL_*` features, which the crates that forbid unsafe code

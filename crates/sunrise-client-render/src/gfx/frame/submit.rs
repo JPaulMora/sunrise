@@ -116,6 +116,7 @@ impl Renderer {
             && !first_frame
             && !reconfigure
             && self.hdr_marker.is_none()
+            && !crate::render_slots::frame_submitted_hooked()
             && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
         {
             let offscreen = surface_frame.is_none();
@@ -163,6 +164,10 @@ impl Renderer {
             self.first_frame = FirstFrame::Drawn;
         }
         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
+        // On this thread, after the commands are submitted: a mod ends the frame whose
+        // images those commands drew (OpenXR's xrEndFrame). The submit thread would race
+        // the next frame's wait, so a hooked frame stays on this path.
+        crate::render_slots::frame_submitted();
         // The submission is often where a loss shows: no readbacks, screenshot or present
         // after it (the acquired surface texture is dropped undrawn).
         if self.device_lost() {

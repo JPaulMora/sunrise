@@ -32,6 +32,10 @@ fn world_view_slot_delivers_only_drawable_requests() {
             needs.world_depth = true;
         },
         world_drawn_hooked: || true,
+        vulkan_device: |_| {},
+        vulkan_device_hooked: || false,
+        frame_submitted: || {},
+        frame_submitted_hooked: || false,
     });
     assert!(render_slots::world_drawn_hooked());
     assert!(render_slots::needs().entity_spans);
@@ -89,6 +93,10 @@ fn world_view_slot_delivers_only_drawable_requests() {
         hand_drawn: |_| panic!("second provider replaced the first"),
         render_needs: |_| panic!("second provider replaced the first"),
         world_drawn_hooked: || false,
+        vulkan_device: |_| {},
+        vulkan_device_hooked: || false,
+        frame_submitted: || {},
+        frame_submitted_hooked: || false,
     });
     assert!(render_slots::world_drawn_hooked());
     assert!(render_slots::needs().world_depth);

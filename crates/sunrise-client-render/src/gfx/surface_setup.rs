@@ -177,14 +177,23 @@ pub(super) async fn open_adapter(
         ..Default::default()
     };
     #[cfg(not(target_os = "macos"))]
+    let extra = crate::render_slots::with_pending_vulkan(|ask| ask.device_extensions.clone());
+    #[cfg(target_os = "macos")]
+    let extra: Vec<String> = Vec::new();
+    #[cfg(not(target_os = "macos"))]
     let opened = match info.backend {
-        wgpu::Backend::Vulkan => sunrise_hdr::open_vulkan_device(adapter, &desc),
+        wgpu::Backend::Vulkan => sunrise_hdr::open_vulkan_device(adapter, &desc, &extra),
         _ => None,
     };
     #[cfg(target_os = "macos")]
     let opened = None;
     let opened = match opened {
         Some(opened) => opened,
+        None if !extra.is_empty() => {
+            return Err(AdapterFailure::Failed(format!(
+                "{name}: the Vulkan device could not enable the extensions a mod requested"
+            )));
+        }
         None => adapter.request_device(&desc).await,
     };
     let (device, queue) = match opened {
