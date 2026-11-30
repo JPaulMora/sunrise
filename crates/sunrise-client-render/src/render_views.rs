@@ -41,6 +41,8 @@ pub struct WorldView {
     pub parent: Option<u64>,
     /// The level the view draws ([`WorldView::with_level`]); `None` is the player's own.
     pub level: Option<LevelRef>,
+    /// A projection that replaces the symmetric field of view ([`WorldView::with_projection`]).
+    pub projection: Option<Mat4>,
 }
 
 impl WorldView {
@@ -64,6 +66,7 @@ impl WorldView {
             mirror: false,
             parent: None,
             level: None,
+            projection: None,
         }
     }
 
@@ -115,6 +118,18 @@ impl WorldView {
         Self { level, ..self }
     }
 
+    /// Draws with `projection` instead of the symmetric field of view. Column-major, the same
+    /// reversed depth as the world's picture (near at 1, far at 0). The camera, yaw, pitch and
+    /// roll still place the view. A finite projection is drawn whatever `fov_degrees` is; one
+    /// that is not finite is refused. A clip plane uses the projection's vertical scale for its
+    /// corner when a projection is set.
+    pub fn with_projection(self, projection: Mat4) -> Self {
+        Self {
+            projection: Some(projection),
+            ..self
+        }
+    }
+
     /// Why its values cannot be drawn on a device whose textures are at most `max_side` pixels
     /// a side, if they cannot.
     fn out_of_range(&self, max_side: u32) -> Option<WorldViewRefusalReason> {
@@ -125,7 +140,9 @@ impl WorldView {
         let in_side = |limit: u32| self.size.iter().all(|&s| (1..=limit).contains(&s));
         if !finite {
             Some(WorldViewRefusalReason::NotFinite)
-        } else if !(1.0..=170.0).contains(&self.fov_degrees) {
+        } else if self.projection.is_some_and(|projection| !projection.is_finite()) {
+            Some(WorldViewRefusalReason::Projection)
+        } else if self.projection.is_none() && !(1.0..=170.0).contains(&self.fov_degrees) {
             Some(WorldViewRefusalReason::FieldOfView(self.fov_degrees))
         } else if !in_side(MAX_WORLD_VIEW_SIDE) {
             Some(WorldViewRefusalReason::Side(self.size))
@@ -208,8 +225,10 @@ pub struct WorldViewRefusal {
 pub enum WorldViewRefusalReason {
     /// Its camera, yaw, pitch or roll is not finite.
     NotFinite,
-    /// Its field of view, outside 1 to 170 degrees.
+    /// Its field of view, outside 1 to 170 degrees. Skipped when a projection is set.
     FieldOfView(f32),
+    /// Its projection ([`WorldView::with_projection`]) is not finite.
+    Projection,
     /// Its size, a side of 0 or over [`MAX_WORLD_VIEW_SIDE`].
     Side([u32; 2]),
     /// Its size, a side over `max_side`, the largest texture side of this device.
@@ -242,6 +261,7 @@ impl fmt::Display for WorldViewRefusal {
         match self.reason {
             R::NotFinite => write!(f, "its camera, yaw, pitch or roll is not finite"),
             R::FieldOfView(fov) => write!(f, "field of view {fov} is outside 1 to 170 degrees"),
+            R::Projection => write!(f, "its projection is not finite"),
             R::Side([w, h]) => write!(f, "size {w}x{h} is outside 1 to {MAX_WORLD_VIEW_SIDE}"),
             R::DeviceLimit {
                 size: [w, h],
@@ -723,6 +743,25 @@ mod tests {
         assert_eq!(
             views.push(view(1, 70.0, [64, 64]).with_level(Some(now))),
             refused(1, R::Level)
+        );
+    }
+
+    /// A finite projection is taken even when the symmetric field of view is out of range, and
+    /// it is the projection the view keeps. One that is not finite is refused.
+    #[test]
+    fn a_finite_projection_skips_the_field_of_view_range() {
+        use glam::Mat4;
+        let projection = Mat4::from_scale(glam::Vec3::new(2.0, 3.0, 1.0));
+        let mut views = WorldViews::new(MAX_WORLD_VIEW_SIDE);
+        let taken = view(1, 0.0, [64, 64]).with_projection(projection);
+        assert_eq!(views.push(taken), Ok(()));
+        assert_eq!(views.views()[0].projection, Some(projection));
+        views.begin(MAX_WORLD_VIEW_SIDE);
+        let mut broken = Mat4::IDENTITY;
+        broken.x_axis.x = f32::NAN;
+        assert_eq!(
+            views.push(view(1, 70.0, [64, 64]).with_projection(broken)),
+            refused(1, R::Projection)
         );
     }
 }

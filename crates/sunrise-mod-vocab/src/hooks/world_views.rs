@@ -10,7 +10,8 @@ A client mod can have the world drawn again from cameras of its own, into target
 second camera's preview beside the player's view, stills for a film strip. Once as each frame is built (not on the
 title screen's panorama), before its entities are, `world_views` asks for them, so keep it cheap: push a
 `WorldView::new(id, camera, yaw, pitch, fov_degrees, size)` (`with_roll(degrees)` turns it about the view
-direction) to the `WorldViews` it hands you for each one wanted this frame. `push` returns `Ok(())` for a view
+direction, `with_projection(matrix)` draws with that column-major reversed-Z matrix instead of the symmetric field
+of view) to the `WorldViews` it hands you for each one wanted this frame. `push` returns `Ok(())` for a view
 taken, or a `WorldViewRefusal` naming the view (`id`) and why (`reason`). For a view through a portal or a
 mirror:
 - `with_clip_plane([x, y, z, d])` draws only what lies in front of that world-space plane (`x * p.x + y * p.y +
@@ -33,7 +34,8 @@ Up to `MAX_WORLD_VIEWS` (8) are taken, each at most `MAX_WORLD_VIEW_SIDE` (4096)
 largest texture side, and all together at most `WORLD_VIEW_PIXEL_BUDGET` pixels (4 x 4096 x 4096, as much as four
 views took before views had parents). Nothing is left out without a word: `push` refuses, by its
 `WorldViewRefusalReason`, a camera, yaw, pitch or roll not finite (`NotFinite`), a field of view outside 1 to 170
-(`FieldOfView`), a side of 0 or over 4096 (`Side`), a side over the device's (`DeviceLimit`), a clip plane out of
+(`FieldOfView`, skipped when `with_projection` set a finite matrix), a projection that is not finite (`Projection`),
+a side of 0 or over 4096 (`Side`), a side over the device's (`DeviceLimit`), a clip plane out of
 range (`ClipPlane`: a normal `[x, y, z]` of zero, a value or its scaled or camera-relative form not finite, as f32
 too, or the camera not behind it), an `id` already pushed this frame (`DuplicateId`), a parent not pushed before
 it, refused, or the view itself (`MissingParent`, so a refused view's children are refused too), depth 6

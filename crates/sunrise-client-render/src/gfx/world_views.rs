@@ -26,6 +26,9 @@ pub(super) struct ViewCamera {
     pub world_view: [f32; 4],
     view: Mat4,
     aspect: f32,
+    /// Tangent of the vertical half-angle. From the symmetric field of view, or from a supplied
+    /// projection's vertical scale.
+    tan_half: f32,
 }
 
 /// How far forward a clipped view's entities come in depth, as a share of their distance. A
@@ -47,12 +50,18 @@ impl ViewCamera {
         if view.mirror {
             rotation = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)) * rotation;
         }
-        let projection = super::world_projection(view.fov_degrees, aspect, far);
+        let projection = view
+            .projection
+            .unwrap_or_else(|| super::world_projection(view.fov_degrees, aspect, far));
+        let tan_half = match view.projection {
+            Some(given) if given.y_axis.y.abs() > f32::EPSILON => 1.0 / given.y_axis.y.abs(),
+            _ => (view.fov_degrees.to_radians() / 2.0).tan(),
+        };
         let offset = (view.camera - camera).as_vec3();
         let mut own_view_proj = projection * rotation;
         let mut world_view = [if view.mirror { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0];
         if let Some(plane) = view.camera_clip_plane() {
-            let k = corner_cosine((view.fov_degrees.to_radians() / 2.0).tan(), aspect);
+            let k = corner_cosine(tan_half, aspect);
             own_view_proj = near_plane_on(own_view_proj, plane, k);
             // Depth at `w` is a constant plus `k * -plane.w / w`: a shift of that term's share
             // moves a point the same share of its distance.
@@ -66,6 +75,7 @@ impl ViewCamera {
             world_view,
             view: rotation * Mat4::from_translation(-offset),
             aspect,
+            tan_half,
         }
     }
 }
@@ -252,7 +262,7 @@ impl Renderer {
                     lists.globals.misc[0],
                     lists.globals.misc[1],
                     camera.aspect,
-                    (view.fov_degrees.to_radians() / 2.0).tan(),
+                    camera.tan_half,
                 ],
                 outline_params: super::outline_params(view.size[0], view.size[1]),
                 view_origin: [camera.offset.x, camera.offset.y, camera.offset.z, 0.0],
@@ -541,5 +551,24 @@ mod tests {
             .with_clip_plane([0.0, 0.0, 1.0, -1e-43]);
         let camera = ViewCamera::new(&near, DVec3::ZERO, 1000.0);
         assert_eq!(camera.world_view, [1.0, 0.0, 1.0, 0.0]);
+    }
+
+    /// A projection asked for on the view replaces the symmetric field of view: the picture's
+    /// matrix is that projection times the view's yaw, pitch and roll.
+    #[test]
+    fn a_supplied_projection_replaces_the_symmetric_field_of_view() {
+        let projection = Mat4::from_scale(Vec3::new(2.0, 3.0, 1.0));
+        let view = native_render::WorldView::new(1, DVec3::ZERO, 0.0, 0.0, 0.0, [64, 64])
+            .with_projection(projection);
+        let camera = ViewCamera::new(&view, DVec3::ZERO, 1000.0);
+        let expected = projection * crate::camera::view_matrix_rolled(0.0, 0.0, 0.0);
+        let close = camera
+            .own_view_proj
+            .to_cols_array()
+            .into_iter()
+            .zip(expected.to_cols_array())
+            .all(|(a, b)| (a - b).abs() <= 1e-5);
+        assert!(close, "{} vs {expected}", camera.own_view_proj);
+        assert!((camera.tan_half - 1.0 / 3.0).abs() < 1e-5);
     }
 }

@@ -196,6 +196,8 @@ pub struct WorldView {
     pub parent: Option<u64>,
     /// The level the view draws ([`WorldView::with_level`]); `None` is the player's own.
     pub level: Option<LevelRef>,
+    /// A projection that replaces the symmetric field of view ([`WorldView::with_projection`]).
+    pub projection: Option<Mat4>,
 }
 
 impl WorldView {
@@ -219,6 +221,7 @@ impl WorldView {
             mirror: false,
             parent: None,
             level: None,
+            projection: None,
         }
     }
 
@@ -271,6 +274,17 @@ impl WorldView {
     pub fn with_level(self, level: Option<LevelRef>) -> Self {
         Self { level, ..self }
     }
+
+    /// Draws with `projection` instead of the symmetric field of view. Column-major, the same
+    /// reversed depth as the world's picture (near at 1, far at 0). The camera, yaw, pitch and
+    /// roll still place the view. A finite projection is drawn whatever `fov_degrees` is; one
+    /// that is not finite is refused as [`WorldViewRefusalReason::Projection`].
+    pub fn with_projection(self, projection: Mat4) -> Self {
+        Self {
+            projection: Some(projection),
+            ..self
+        }
+    }
 }
 
 /// The views asked for this frame ([`world_views`]): push each one.
@@ -298,6 +312,7 @@ impl WorldViews<'_> {
         engine.mirror = view.mirror;
         engine.parent = view.parent;
         engine.level = view.level;
+        engine.projection = view.projection;
         self.views.push(engine)
     }
 
