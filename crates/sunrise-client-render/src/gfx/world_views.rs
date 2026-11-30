@@ -122,7 +122,9 @@ pub(super) struct Target {
     external: bool,
     /// Run the window's tone curve into `display` after the world draw.
     tone: bool,
-    /// The 8-bit image the tone curve writes when it is not `color`.
+    /// Copy the frame-format draw into `display` when that image is another format.
+    copy: bool,
+    /// The caller's image, when the world is drawn somewhere else first.
     display: Option<wgpu::Texture>,
 }
 
@@ -133,6 +135,7 @@ pub(crate) struct Kept {
     flipped: Flipped,
     clipped_entities: wgpu::RenderPipeline,
     clipped_foil: wgpu::RenderPipeline,
+    blitter: Option<(wgpu::TextureFormat, wgpu::util::TextureBlitter)>,
     pub sections: super::view_sections::Sections,
 }
 
@@ -161,7 +164,27 @@ impl Kept {
             flipped: Flipped { solid, translucent },
             clipped_entities,
             clipped_foil: entity(super::energy_swirl_options(true)),
+            blitter: None,
             sections: Default::default(),
+        }
+    }
+
+    /// `source` is the frame-format draw. `dest` is the caller's image, in another format.
+    fn blit_into(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        dest: &wgpu::Texture,
+    ) {
+        let format = dest.format();
+        if self.blitter.as_ref().is_none_or(|(ready, _)| *ready != format) {
+            self.blitter = Some((format, wgpu::util::TextureBlitter::new(device, format)));
+        }
+        let source = source.create_view(&Default::default());
+        let dest = dest.create_view(&Default::default());
+        if let Some((_, blitter)) = &self.blitter {
+            blitter.copy(device, encoder, &source, &dest);
         }
     }
 }
@@ -295,6 +318,11 @@ impl Renderer {
                 let dest = target.display.clone().unwrap_or_else(|| source.clone());
                 if let Some(hdr) = &mut self.hdr {
                     hdr.tone_view(&device, &queue, encoder, &source, &dest);
+                }
+            } else if target.copy {
+                if let Some(dest) = target.display.clone() {
+                    self.world_views
+                        .blit_into(&self.device, encoder, &target.color, &dest);
                 }
             }
             let shown_view = target
@@ -482,6 +510,7 @@ impl Target {
             depth: depth.create_view(&Default::default()),
             external: false,
             tone: false,
+            copy: false,
             display: None,
         }
     }
@@ -516,17 +545,18 @@ impl Target {
             self.color = color;
             self.external = true;
             self.tone = tone_curve;
+            self.copy = false;
             self.display = None;
         } else if eight_bit && tone_curve {
             self.external = true;
             self.tone = true;
+            self.copy = false;
             self.display = Some(color);
         } else {
-            log::warn!(
-                "Sunrise renderer: a world view's color target is {:?}; the frame is {:?}",
-                color.format(),
-                frame_format
-            );
+            self.external = false;
+            self.tone = false;
+            self.copy = true;
+            self.display = Some(color);
         }
     }
 }
