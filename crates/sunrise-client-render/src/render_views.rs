@@ -465,6 +465,28 @@ fn pixels(view: &WorldView) -> u64 {
     u64::from(view.size[0]) * u64::from(view.size[1])
 }
 
+/// Near plane of [`openxr_projection`], in blocks. The world's own projection uses the same
+/// distance (`gfx::world_projection`).
+const OPENXR_NEAR_PLANE: f32 = 0.05;
+
+/// OpenXR field-of-view tangents as a reversed-Z projection in the same depth convention as the
+/// world's picture: near maps to 1, far to 0, and the near plane sits [`OPENXR_NEAR_PLANE`]
+/// blocks out. `left`, `right`, `down`, and `up` are `tan` of OpenXR's `angleLeft`,
+/// `angleRight`, `angleDown`, and `angleUp` (left and down are negative). Pass the matrix to
+/// [`WorldView::with_projection`]. A symmetric field of view (`left = -aspect * tan(fov/2)`,
+/// `right` its opposite, `down = -tan(fov/2)`, `up` its opposite) matches `gfx::world_projection`.
+pub fn openxr_projection(left: f32, right: f32, down: f32, up: f32, far: f32) -> Mat4 {
+    let width = right - left;
+    let height = up - down;
+    let r = OPENXR_NEAR_PLANE / (far - OPENXR_NEAR_PLANE);
+    Mat4::from_cols(
+        Vec4::new(2.0 / width, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / height, 0.0, 0.0),
+        Vec4::new((right + left) / width, (up + down) / height, r, -1.0),
+        Vec4::new(0.0, 0.0, r * far, 0.0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,5 +785,27 @@ mod tests {
             views.push(view(1, 70.0, [64, 64]).with_projection(broken)),
             refused(1, R::Projection)
         );
+    }
+
+    /// OpenXR tangents for a symmetric field of view match the world's own reversed-Z projection.
+    #[test]
+    fn openxr_tangents_for_a_symmetric_field_match_the_world_projection() {
+        let fov = 70.0_f32;
+        let aspect = 16.0 / 9.0;
+        let tan_half = (fov.to_radians() / 2.0).tan();
+        let eye = openxr_projection(
+            -aspect * tan_half,
+            aspect * tan_half,
+            -tan_half,
+            tan_half,
+            1000.0,
+        );
+        let world = crate::gfx::world_projection(fov, aspect, 1000.0);
+        let close = eye
+            .to_cols_array()
+            .into_iter()
+            .zip(world.to_cols_array())
+            .all(|(a, b)| (a - b).abs() <= 1e-5);
+        assert!(close, "openxr {eye} and world {world} differ");
     }
 }

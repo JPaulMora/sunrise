@@ -11,7 +11,8 @@ second camera's preview beside the player's view, stills for a film strip. Once 
 title screen's panorama), before its entities are, `world_views` asks for them, so keep it cheap: push a
 `WorldView::new(id, camera, yaw, pitch, fov_degrees, size)` (`with_roll(degrees)` turns it about the view
 direction, `with_projection(matrix)` draws with that column-major reversed-Z matrix instead of the symmetric field
-of view) to the `WorldViews` it hands you for each one wanted this frame. `push` returns `Ok(())` for a view
+of view; `openxr_projection(left, right, down, up, far)` builds that matrix from the tangents of OpenXR's
+`angleLeft`, `angleRight`, `angleDown` and `angleUp`) to the `WorldViews` it hands you for each one wanted this frame. `push` returns `Ok(())` for a view
 taken, or a `WorldViewRefusal` naming the view (`id`) and why (`reason`). For a view through a portal or a
 mirror:
 - `with_clip_plane([x, y, z, d])` draws only what lies in front of that world-space plane (`x * p.x + y * p.y +

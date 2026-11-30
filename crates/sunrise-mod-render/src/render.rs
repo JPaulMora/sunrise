@@ -13,6 +13,8 @@ pub use generated::{
 };
 pub use wgpu;
 
+pub use sunrise_client_render::render_views::openxr_projection;
+
 /// Whether a mixin build installed a patched copy of the free function `$function` of this
 /// module. The prebuilt game's staging pass answers it from the function's replacement slot; a
 /// build without replacement slots has no patched functions.
