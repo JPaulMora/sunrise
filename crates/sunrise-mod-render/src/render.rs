@@ -16,6 +16,16 @@ pub use wgpu;
 
 pub use sunrise_client_render::render_views::openxr_projection;
 
+/// A `VkImage` the caller owns, as a texture on `device`. Dropping it does not destroy the image.
+pub fn import_color(
+    device: &wgpu::Device,
+    image: u64,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Option<wgpu::Texture> {
+    sunrise_client_render::render_slots::import_vulkan_image(device, image, size, format)
+}
+
 /// Whether a mixin build installed a patched copy of the free function `$function` of this
 /// module. The prebuilt game's staging pass answers it from the function's replacement slot; a
 /// build without replacement slots has no patched functions.
@@ -327,6 +337,20 @@ impl WorldViews<'_> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// The frame's color format. A texture passed to [`color`] is drawn into when it is this
+    /// format and the view's size. An 8-bit texture (`Rgba8Unorm` or `Bgra8Unorm`) receives the
+    /// window's tone curve when that curve runs.
+    pub fn frame_format(&self) -> wgpu::TextureFormat {
+        self.views.frame_format()
+    }
+
+    /// Draws view `id` into `texture`, which the caller keeps. The view's own texture is not
+    /// allocated for that color. `texture` has to be the view's size, and either [`frame_format`]
+    /// or an 8-bit format while the window's tone curve runs.
+    pub fn color(&mut self, id: u64, texture: wgpu::Texture) {
+        self.views.color(id, texture);
+    }
 }
 
 /// What a mod needs of the Vulkan device before the renderer opens it, and the device once
@@ -367,10 +391,11 @@ pub struct WorldViewDrawn<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
-    /// The view's picture (the world's light in `color_format`, as [`WorldDrawn::color`] holds
-    /// it, before the tone curve and without the hand or the HUD), and a view of it. The target
-    /// is the view's while it is asked for each frame and is drawn over the next frame: copy it
-    /// (it can be copied and sampled) to keep a still.
+    /// The view's picture, and a view of it. Without [`WorldViews::color`] it is the world's light
+    /// in the frame format, before the tone curve. With one, it is the texture that was passed,
+    /// and when the window's tone curve runs it is the display image that curve wrote. Either way
+    /// it is without the hand or the HUD. The target is the view's while it is asked for each
+    /// frame and is drawn over the next frame: copy it (it can be copied and sampled) to keep a still.
     pub color: &'a wgpu::Texture,
     pub color_view: &'a wgpu::TextureView,
     pub color_format: wgpu::TextureFormat,

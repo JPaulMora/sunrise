@@ -118,6 +118,12 @@ pub(super) struct Target {
     color: wgpu::Texture,
     color_view: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// The color is an image the caller already had.
+    external: bool,
+    /// Run the window's tone curve into `display` after the world draw.
+    tone: bool,
+    /// The 8-bit image the tone curve writes when it is not `color`.
+    display: Option<wgpu::Texture>,
 }
 
 /// The views' targets by id, the pipelines mirrored views draw with, the entities' one clipped
@@ -221,7 +227,7 @@ impl Renderer {
         flat: bool,
         (entity_quads, name_tags): (u32, (u32, u32)),
     ) {
-        let views = self.world_views.sections.take_views();
+        let mut views = self.world_views.sections.take_views();
         let [r, g, b, _] = globals.fog_color.map(f64::from);
         let lists = &Lists {
             globals,
@@ -241,19 +247,29 @@ impl Renderer {
             },
         };
         let format = self.output.frame.format;
+        let tone_curve = self.hdr.is_some() && self.output.frame.hud_layer;
         let mut targets = std::mem::take(&mut self.world_views.targets);
         targets.retain(|id, _| views.views().iter().any(|v| v.id == *id));
+        if let Some(hdr) = &mut self.hdr {
+            hdr.clear_view_binds();
+        }
         // children first (`WorldViews::order`): the encoder's order makes each one's picture
         // this frame's in its parent's `world_view_drawn`
-        for (k, view) in views.views().iter().enumerate() {
+        for k in 0..views.views().len() {
+            let id = views.views()[k].id;
+            let supplied = views.take_color(id);
+            let view = &views.views()[k];
             let target = targets
                 .entry(view.id)
                 .and_modify(|t| {
-                    if t.size != view.size || t.format != format {
+                    if t.size != view.size || t.format != format || t.external {
                         *t = Target::new(&self.device, view.size, format);
                     }
                 })
                 .or_insert_with(|| Target::new(&self.device, view.size, format));
+            if let Some(color) = supplied {
+                target.adopt(color, format, view.size, tone_curve);
+            }
             let camera = ViewCamera::new(view, frame.camera, frame.depth_far);
             let globals = Globals {
                 view_proj: camera.view_proj.to_cols_array_2d(),
@@ -272,6 +288,21 @@ impl Renderer {
             self.uploads
                 .buffer(encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
             self.draw_world_view(encoder, target, frame, lists, k, view);
+            if target.tone {
+                let device = self.device.clone();
+                let queue = self.queue.clone();
+                let source = target.color.clone();
+                let dest = target.display.clone().unwrap_or_else(|| source.clone());
+                if let Some(hdr) = &mut self.hdr {
+                    hdr.tone_view(&device, &queue, encoder, &source, &dest);
+                }
+            }
+            let shown_view = target
+                .display
+                .as_ref()
+                .map(|texture| texture.create_view(&Default::default()));
+            let color = target.display.as_ref().unwrap_or(&target.color);
+            let color_view = shown_view.as_ref().unwrap_or(&target.color_view);
             native_render::world_view_drawn(&mut native_render::WorldViewDrawn {
                 id: view.id,
                 parent: view.parent,
@@ -279,9 +310,9 @@ impl Renderer {
                 device: &self.device,
                 queue: &self.queue,
                 encoder,
-                color: &target.color,
-                color_view: &target.color_view,
-                color_format: format,
+                color,
+                color_view,
+                color_format: color.format(),
                 size: view.size,
                 depth: &target.depth,
                 view_proj: camera.own_view_proj,
@@ -449,6 +480,53 @@ impl Target {
             color_view: color.create_view(&Default::default()),
             color,
             depth: depth.create_view(&Default::default()),
+            external: false,
+            tone: false,
+            display: None,
+        }
+    }
+
+    /// Draws into `color` when it is this view's size. A frame-format image is the color
+    /// attachment. An 8-bit image, while the window's tone curve runs, receives that curve
+    /// after the world is drawn into the frame-format target.
+    fn adopt(
+        &mut self,
+        color: wgpu::Texture,
+        frame_format: wgpu::TextureFormat,
+        size: [u32; 2],
+        tone_curve: bool,
+    ) {
+        let fits = color.size().width == size[0] && color.size().height == size[1];
+        if !fits {
+            log::warn!(
+                "Sunrise renderer: a world view's color target is {}x{}, the view is {}x{}",
+                color.size().width,
+                color.size().height,
+                size[0],
+                size[1]
+            );
+            return;
+        }
+        let eight_bit = matches!(
+            color.format(),
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+        );
+        if color.format() == frame_format {
+            self.color_view = color.create_view(&Default::default());
+            self.color = color;
+            self.external = true;
+            self.tone = tone_curve;
+            self.display = None;
+        } else if eight_bit && tone_curve {
+            self.external = true;
+            self.tone = true;
+            self.display = Some(color);
+        } else {
+            log::warn!(
+                "Sunrise renderer: a world view's color target is {:?}; the frame is {:?}",
+                color.format(),
+                frame_format
+            );
         }
     }
 }

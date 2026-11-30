@@ -131,6 +131,73 @@ pub fn vulkan_device_handles(device: &wgpu::Device) -> Option<(u64, u64, u32, u3
     ))
 }
 
+/// A `VkImage` already owned by the caller, as a wgpu texture on `device`.
+/// Dropping the texture does not destroy the image.
+#[cfg(not(target_os = "macos"))]
+pub fn import_vulkan_image(
+    device: &wgpu::Device,
+    image: u64,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Option<wgpu::Texture> {
+    use wgpu::hal::api::Vulkan;
+    if image == 0 || size[0] == 0 || size[1] == 0 {
+        return None;
+    }
+    let desc = wgpu::TextureDescriptor {
+        label: Some("Imported Vulkan image"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    let hal_desc = wgpu::hal::TextureDescriptor {
+        label: Some("Imported Vulkan image"),
+        size: desc.size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUses::COLOR_TARGET
+            | wgpu::TextureUses::RESOURCE
+            | wgpu::TextureUses::COPY_SRC
+            | wgpu::TextureUses::COPY_DST,
+        memory_flags: wgpu::hal::MemoryFlags::empty(),
+        view_formats: Vec::new(),
+    };
+    // Safety: the device is read to wrap an image the caller keeps alive.
+    let hal_device = unsafe { device.as_hal::<Vulkan>() }?;
+    let vk_image = ash::vk::Image::from_raw(image);
+    // Safety: `image` is a VkImage of `size` and `format` on this device. The empty
+    // callback leaves it allocated when the wgpu texture is dropped.
+    let hal_texture = unsafe {
+        hal_device.texture_from_raw(
+            vk_image,
+            &hal_desc,
+            Some(Box::new(|| {})),
+            wgpu::hal::vulkan::TextureMemory::External,
+        )
+    };
+    // Safety: `hal_texture` was just wrapped from `image` and matches `desc`.
+    Some(unsafe {
+        device.create_texture_from_hal::<Vulkan>(
+            hal_texture,
+            &desc,
+            wgpu::TextureUses::UNINITIALIZED,
+        )
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 fn static_cstrs(names: &[String]) -> Vec<&'static std::ffi::CStr> {
     names

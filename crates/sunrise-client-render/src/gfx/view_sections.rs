@@ -162,7 +162,9 @@ impl Renderer {
         frustum: Frustum,
     ) -> JoinedFrusta {
         let max_side = self.world_view_side;
+        let format = self.output.frame.format;
         let sections = &mut self.world_views.sections;
+        sections.views.set_frame_format(format);
         sections.ask(max_side);
         sections.asked = true;
         let views = sections.views.views().iter().map(|v| {
@@ -196,6 +198,9 @@ impl Renderer {
         } else if frame.title {
             sections.views.begin(self.world_view_side);
         } else if !sections.asked {
+            sections
+                .views
+                .set_frame_format(self.output.frame.format);
             sections.ask(self.world_view_side);
         }
         sections.asked = false;

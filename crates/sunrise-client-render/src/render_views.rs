@@ -337,6 +337,10 @@ pub struct WorldViews {
     /// for (its key and the client level's epoch); `None` before login.
     own_level: Option<LevelRef>,
     logged: Logged,
+    /// Color targets a caller already has, by view id. Drawn into instead of a texture of our own.
+    colors: Vec<(u64, wgpu::Texture)>,
+    /// The frame's color format, set before the views are asked for.
+    frame_format: Option<wgpu::TextureFormat>,
 }
 
 impl WorldViews {
@@ -353,6 +357,34 @@ impl WorldViews {
         self.views.clear();
         self.pixels = 0;
         self.max_side = max_side;
+        self.colors.clear();
+    }
+
+    /// The frame's color format. A caller color target is drawn into when it matches.
+    pub fn set_frame_format(&mut self, format: wgpu::TextureFormat) {
+        self.frame_format = Some(format);
+    }
+
+    /// [`set_frame_format`], or `Rgba8Unorm` before it was set.
+    pub fn frame_format(&self) -> wgpu::TextureFormat {
+        self.frame_format
+            .unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// Draws view `id` into `texture` instead of a texture of its own. The texture stays
+    /// the caller's: it is not destroyed with the view.
+    pub fn color(&mut self, id: u64, texture: wgpu::Texture) {
+        if let Some(slot) = self.colors.iter_mut().find(|(i, _)| *i == id) {
+            slot.1 = texture;
+        } else {
+            self.colors.push((id, texture));
+        }
+    }
+
+    /// The color [`color`] stored for `id`, once.
+    pub fn take_color(&mut self, id: u64) -> Option<wgpu::Texture> {
+        let index = self.colors.iter().position(|(i, _)| *i == id)?;
+        Some(self.colors.swap_remove(index).1)
     }
 
     /// The player's own level this frame ([`WorldView::with_level`]): a view naming it is drawn

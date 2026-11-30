@@ -168,3 +168,21 @@ pub fn frame_submitted() {
 pub fn frame_submitted_hooked() -> bool {
     SLOTS.get().is_some_and(|s| (s.frame_submitted_hooked)())
 }
+
+/// A `VkImage` the caller owns, as a texture on `device`. Dropping it does not destroy the image.
+pub fn import_vulkan_image(
+    device: &wgpu::Device,
+    image: u64,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Option<wgpu::Texture> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        sunrise_hdr::import_vulkan_image(device, image, size, format)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (device, image, size, format);
+        None
+    }
+}

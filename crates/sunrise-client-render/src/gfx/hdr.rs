@@ -218,6 +218,12 @@ pub struct Hdr {
     /// `SUNRISE_HDR_DEBUG=1`: grey what isn't expanded, tint what is magenta.
     debug: bool,
     layered: Option<Layered>,
+    /// `fs_tonemap` for a world view whose color is not the frame format.
+    view_tonemap: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// Copies of views' pictures so the tone curve can sample one while writing it.
+    view_scratch: Vec<wgpu::Texture>,
+    /// Bind groups the view tone curve recorded, kept until the next frame's submit.
+    view_binds: Vec<wgpu::BindGroup>,
     /// Paper white and peak brightness, in nits.
     pub paper_white: f32,
     pub peak: f32,
@@ -451,6 +457,9 @@ impl Hdr {
             targets: None,
             debug: debug == Some("1"),
             layered,
+            view_tonemap: None,
+            view_scratch: Vec::new(),
+            view_binds: Vec::new(),
             paper_white: 200.0,
             peak: 1000.0,
             black: 0.0,
@@ -729,6 +738,140 @@ impl Hdr {
             "HDR tone curve",
             timing,
         );
+    }
+
+    /// Drops the view tone curve's bind groups from the frame before this one.
+    pub fn clear_view_binds(&mut self) {
+        self.view_binds.clear();
+        self.view_scratch.clear();
+    }
+
+    /// The window's tone curve (`fs_tonemap`) from `source` into `dest`. `source` is scene
+    /// light in the frame format. `dest` is that format, or an 8-bit image the curve is
+    /// written into. They may be the same texture.
+    pub fn tone_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        dest: &wgpu::Texture,
+    ) {
+        if self.layered.is_none() {
+            return;
+        }
+        let format = dest.format();
+        if format != self.format
+            && self
+                .view_tonemap
+                .as_ref()
+                .is_none_or(|(ready, _)| *ready != format)
+        {
+            let pipeline = self.tonemap_pipeline(device, format);
+            self.view_tonemap = Some((format, pipeline));
+        }
+        let scratch = self.scratch_like(device, source);
+        encoder.copy_texture_to_texture(
+            source.as_image_copy(),
+            scratch.as_image_copy(),
+            source.size(),
+        );
+        let Some(layered) = &self.layered else {
+            return;
+        };
+        queue.write_buffer(
+            &layered.params,
+            0,
+            bytemuck::cast_slice(&self.params(true, false)),
+        );
+        let sampled = scratch.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("World view tone curve"),
+            layout: &layered.tonemap.0,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&sampled),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: layered.params.as_entire_binding(),
+                },
+            ],
+        });
+        let pipeline = if format == self.format {
+            &layered.tonemap.1
+        } else {
+            &self.view_tonemap.as_ref().unwrap().1
+        };
+        let written = dest.create_view(&Default::default());
+        Self::draw(
+            encoder,
+            pipeline,
+            &group,
+            &written,
+            "World view tone curve",
+            None,
+        );
+        self.view_binds.push(group);
+    }
+
+    fn scratch_like(&mut self, device: &wgpu::Device, source: &wgpu::Texture) -> wgpu::Texture {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("World view tone source"),
+            size: source.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: source.format(),
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.view_scratch.push(texture.clone());
+        texture
+    }
+
+    fn tonemap_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let source = shader();
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("World view tone curve"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = &self.layered.as_ref().unwrap().tonemap.0;
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("World view tone curve"),
+            bind_group_layouts: &[Some(layout)],
+            ..Default::default()
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("World view tone curve"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_hdr"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_tonemap"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     /// On the layered frame: the picture so far (`fs_composite`), as the frame stores light,

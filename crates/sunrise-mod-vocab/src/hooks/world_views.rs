@@ -12,7 +12,11 @@ title screen's panorama), before its entities are, `world_views` asks for them, 
 `WorldView::new(id, camera, yaw, pitch, fov_degrees, size)` (`with_roll(degrees)` turns it about the view
 direction, `with_projection(matrix)` draws with that column-major reversed-Z matrix instead of the symmetric field
 of view; `openxr_projection(left, right, down, up, far)` builds that matrix from the tangents of OpenXR's
-`angleLeft`, `angleRight`, `angleDown` and `angleUp`) to the `WorldViews` it hands you for each one wanted this frame. `push` returns `Ok(())` for a view
+`angleLeft`, `angleRight`, `angleDown` and `angleUp`) to the `WorldViews` it hands you for each one wanted this frame.
+`frame_format` is the frame's color format. `color(id, texture)` draws that view into a texture you already
+have, of the view's size: one in `frame_format` is the color attachment, and when the window's tone curve runs
+the curve is written into it before `world_view_drawn`. An 8-bit texture (`Rgba8Unorm` or `Bgra8Unorm`) is not
+the attachment; the world is drawn in the frame format and the curve is written into the texture. `push` returns `Ok(())` for a view
 taken, or a `WorldViewRefusal` naming the view (`id`) and why (`reason`). For a view through a portal or a
 mirror:
 - `with_clip_plane([x, y, z, d])` draws only what lies in front of that world-space plane (`x * p.x + y * p.y +
